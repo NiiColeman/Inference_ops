@@ -1,0 +1,99 @@
+name: inference-ops
+
+x-app: &app
+  build: .
+  image: inference-ops:local
+  init: true
+  environment:
+    IOPS_DATABASE_URL: postgresql+psycopg://inference:inference@postgres:5432/inference
+    IOPS_BROKER_URL: redis://redis:6379/0
+    IOPS_FAULT_REDIS_URL: redis://redis:6379/1
+    IOPS_LOG_LEVEL: ${IOPS_LOG_LEVEL:-INFO}
+    IOPS_PREDICTOR_VERSION: ${IOPS_PREDICTOR_VERSION:-v1}
+    IOPS_VISIBILITY_TIMEOUT: ${IOPS_VISIBILITY_TIMEOUT:-30}
+    IOPS_TASK_MAX_RETRIES: ${IOPS_TASK_MAX_RETRIES:-3}
+  volumes:
+    # Source is mounted so code edits only need a service restart, not a rebuild.
+    - ./:/srv
+  networks: [backend]
+
+x-worker: &worker
+  <<: *app
+  restart: unless-stopped
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: inference
+      POSTGRES_PASSWORD: inference
+      POSTGRES_DB: inference
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U inference -d inference"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [backend]
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [backend]
+
+  migrate:
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    restart: unless-stopped
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    networks: [backend, edge]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  worker-1:
+    <<: *worker
+    hostname: worker-1
+    command: ["celery", "-A", "workers.celery_app:celery_app", "worker", "-n", "worker-1@%h",
+              "-Q", "inference", "--concurrency", "${WORKER_CONCURRENCY:-2}", "--loglevel", "INFO"]
+
+  worker-2:
+    <<: *worker
+    hostname: worker-2
+    command: ["celery", "-A", "workers.celery_app:celery_app", "worker", "-n", "worker-2@%h",
+              "-Q", "inference", "--concurrency", "${WORKER_CONCURRENCY:-2}", "--loglevel", "INFO"]
+
+networks:
+  backend:
+    internal: true
+  edge: {}
+
+volumes:
+  pgdata: {}

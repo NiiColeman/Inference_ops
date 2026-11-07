@@ -1,0 +1,21 @@
+[project]
+name = "inference-ops"
+version = "0.1.0"
+description = "Asynchronous CPU inference service: FastAPI, Celery/Redis, PostgreSQL."
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -p no:cacheprovider -m 'not integration'"
+markers = [
+    "integration: requires the running compose stack",
+    "slow: waits on broker redelivery or other long timeouts",
+]
+filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
